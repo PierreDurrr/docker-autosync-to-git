@@ -1,6 +1,6 @@
 # 🐳 Docker Auto-Sync to GitHub (PRA)
 
-Ce projet met en place une sauvegarde automatisée, sécurisée et intelligente des configurations Docker (`docker-compose.yml`, `.env`, fichiers `.md`, `.txt` et configurations ciblées) depuis un serveur de production vers un dépôt GitHub privé (`https://github.com/PierreDurrr/Compose`).
+Ce projet met en place une sauvegarde automatisée, sécurisée et intelligente des configurations Docker (`docker-compose.yml`, `.env`, fichiers `.md`, `.txt` et configurations ciblées) **ainsi que de certaines configurations de l'hôte** (`/etc/docker/daemon.json`, `/etc/fstab` filtré) depuis un serveur de production vers un dépôt GitHub privé (`https://github.com/PierreDurrr/Compose`).
 
 ---
 
@@ -28,8 +28,10 @@ Ce projet met en place une sauvegarde automatisée, sécurisée et intelligente 
 │
 ├── docker_data2-git-sync/         # 🟡 DOSSIER TAMPON (Dépôt Git local cloné)
 │   ├── .git/
-│   ├── 0_template/                # 🟢 Dossier protégé (non touché par rsync --delete)
-│   └── docker_data2/              # Cible de la synchronisation rsync
+│   ├── 0_template/                # 🟢 Dossier protégé (non touché par rsync --delete NI par git clean)
+│   ├── docker_data2/              # Cible de la synchronisation rsync
+│   └── host_config/               # 🟣 Configurations de l'hôte (daemon.json, fstab filtré)
+│                                   #    — créée par le script, jamais touchée par rsync
 │
 └── docker_data2-script/           # 🔵 SCRIPTS D'EXÉCUTION
     ├── sync-compose.sh            # Script principal
@@ -157,6 +159,7 @@ P /.git/***
 + /*/config/config.json
 + /*/config/config.toml
 + /*/config/config.ini
++ /*/config/config.cfg
 + /*/config/configuration.y*ml
 
 # ==========================================
@@ -232,6 +235,23 @@ Contenu de `/docker_data2-script/sync-compose.sh` :
 #!/usr/bin/env bash
 set -euo pipefail
 
+# --- VERSION CORRIGÉE ---
+# Changements par rapport à la version précédente :
+#   - FIX : `git clean -fd` effaçait silencieusement les brouillons non commités
+#     de 0_template/ (le dossier n'était protégé que contre rsync --delete,
+#     pas contre git clean). Il est désormais exclu du nettoyage via -e.
+#   - FIX : filtre fstab — si aucune ligne swap.img n'existe, la plage
+#     sed '1,/swap\.img/d' s'étend jusqu'à la fin de fichier et produisait un
+#     fstab VIDE sauvegardé sans erreur. Garde-fou ajouté : sans swap.img, on
+#     sauvegarde le fstab complet.
+#   - FIX : /tmp/sync_fstab_temp (chemin fixe, monde-écrivable, symlink attack)
+#     remplacé par mktemp.
+#   - FIX : branches `else` de la section host_config — en dry-run avec fichier
+#     absent, `[ $DRY -eq 0 ] && rm -f ...` retournait 1 et set -e tuait le
+#     script silencieusement avant le message de fin de simulation. Les rm sont
+#     désormais conditionnés par un if explicite.
+# (Les commentaires d'origine sont intégralement conservés.)
+
 # --- CONFIGURATION ---
 SRC="/docker_data2"
 REPO="/docker_data2-git-sync"
@@ -242,6 +262,10 @@ LOCK_FILE="/run/sync-compose.lock"
 
 # IMPORTANT : Chemin vers le fichier de règles externe
 RULES="/docker_data2-script/rsync-rules.txt"
+
+# --- OPTIONS DE SAUVEGARDE HÔTE (ACTIVABLES / DÉSACTIVABLES) ---
+BACKUP_DAEMON_JSON=true
+BACKUP_FSTAB=true
 
 # --- VERROU D'EXÉCUTION UNIQUE ---
 exec 9>"$LOCK_FILE"
@@ -273,8 +297,11 @@ done
 cd "$REPO"
 
 # Nettoyage d'éventuels fichiers non suivis laissés par un crash précédent
+# NB : -e 0_template préserve les brouillons non commités du dossier template
+# (git clean -fd seul les supprimerait, contrairement à rsync --delete qui
+# ne cible que docker_data2/ et ne touche jamais la racine du dépôt).
 git reset --hard -q
-git clean -fd -q
+git clean -fd -q -e 0_template
 git fetch origin --prune
 
 # --- GESTION INTELLIGENTE DE LA BRANCHE DE PR ---
@@ -319,6 +346,53 @@ if [[ $DRY -eq 0 && -f "$REPO/$TARGET_SUBDIR/.env" ]]; then
   chmod 600 "$REPO/$TARGET_SUBDIR/.env"
 fi
 
+# --- SYNCHRONISATION DES CONFIGURATIONS HÔTE (DAEMON & FSTAB FILTRÉ) ---
+HOST_CONFIG_DIR="$REPO/host_config"
+mkdir -p "$HOST_CONFIG_DIR"
+
+# 1. Gestion de daemon.json (copie pure, rsync gère bien la date de modif)
+RSYNC_DAEMON_OPTS="-a"
+[ $DRY -eq 1 ] && RSYNC_DAEMON_OPTS="-a -ni"
+
+if [ "$BACKUP_DAEMON_JSON" = true ] && [ -f "/etc/docker/daemon.json" ]; then
+  rsync $RSYNC_DAEMON_OPTS "/etc/docker/daemon.json" "$HOST_CONFIG_DIR/daemon.json"
+else
+  # if explicite : `cond && cmd` en fin de branche retournerait 1 quand la
+  # condition est fausse et ferait échouer le script via set -e
+  if [ $DRY -eq 0 ]; then rm -f "$HOST_CONFIG_DIR/daemon.json"; fi
+fi
+
+# 2. Gestion de fstab (filtrage temporaire + comparaison par empreinte)
+if [ "$BACKUP_FSTAB" = true ] && [ -f "/etc/fstab" ]; then
+  # mktemp : chemin unique et imprévisible (un chemin fixe dans /tmp permet
+  # une attaque par symlink pré-créé par un utilisateur local)
+  TMP_FSTAB=$(mktemp)
+
+  # Garde-fou : en GNU sed, si la 2e adresse de la plage ne matche JAMAIS,
+  # la plage '1,/swap\.img/d' s'étend jusqu'à la fin de fichier → fstab vide
+  # sauvegardé sans erreur. Sans swap.img, on sauvegarde le fstab complet.
+  if grep -q 'swap\.img' /etc/fstab; then
+    # On coupe tout de la ligne 1 jusqu'au swap, on ne garde que la suite
+    sed '1,/swap\.img/d' /etc/fstab > "$TMP_FSTAB"
+  else
+    cp /etc/fstab "$TMP_FSTAB"
+  fi
+
+  # On FORCE la vérification par Checksum (-c) pour ignorer la date du fichier temp
+  RSYNC_FSTAB_OPTS="-a -c"
+  [ $DRY -eq 1 ] && RSYNC_FSTAB_OPTS="-a -c -ni"
+
+  rsync $RSYNC_FSTAB_OPTS "$TMP_FSTAB" "$HOST_CONFIG_DIR/fstab"
+  rm -f "$TMP_FSTAB"
+else
+  # if explicite : même raison que pour daemon.json (set -e en dry-run)
+  if [ $DRY -eq 0 ]; then rm -f "$HOST_CONFIG_DIR/fstab"; fi
+fi
+
+# Nettoyage si le dossier host_config devient vide
+[ $DRY -eq 0 ] && find "$HOST_CONFIG_DIR" -type d -empty -delete 2>/dev/null || true
+
+
 # --- ARRÊT ICI SI DRY-RUN ---
 if [ $DRY -eq 1 ]; then
   echo "✅ Simulation (dry-run) terminée. Aucune commande Git exécutée."
@@ -345,6 +419,27 @@ if [ -n "$(git status --porcelain)" ]; then
       --body "$(printf "Modifications détectées dans \`/docker_data2\` :\n\n\`\`\`text\n%s\n\`\`\`" "$CHANGED_FILES")"
     echo "Nouvelle Pull Request créée avec succès."
   fi
+
+  # ==========================================
+  # NOTIFICATION DISCORD OU TELEGRAM (Optionnel)
+  # ==========================================
+
+  # --- OPTION 1 : DISCORD ---
+  # DISCORD_WEBHOOK="https://discord.com/api/webhooks/XXX/YYY"
+  # DISCORD_MSG=$(printf '{"content": "🐳 **Nouvelle PR de sauvegarde** (%s)\\nFichiers modifiés :\\n```text\\n%s\\n```\\nPense à la valider sur GitHub !"}' "$TIMESTAMP" "${CHANGED_FILES//$'\n'/\\n}")
+  # curl -s -H "Content-Type: application/json" -d "$DISCORD_MSG" "$DISCORD_WEBHOOK" >/dev/null
+
+  # --- OPTION 2 : TELEGRAM ---
+  # TG_TOKEN="TON_TOKEN_BOT"
+  # TG_CHAT_ID="TON_ID"
+  # TG_MSG="🐳 Nouvelle PR de sauvegarde ($TIMESTAMP)
+  #
+  # Fichiers modifiés :
+  # $CHANGED_FILES
+  #
+  # Pense à la valider sur GitHub !"
+  # curl -s -G -d chat_id="$TG_CHAT_ID" --data-urlencode text="$TG_MSG" "https://api.telegram.org/bot$TG_TOKEN/sendMessage" >/dev/null
+
 else
   echo "Aucun changement détecté par rapport au dépôt."
 fi
@@ -355,6 +450,27 @@ Verrouiller les permissions et rendre le script exécutable :
 chmod 700 /docker_data2-script/sync-compose.sh
 chmod 600 /docker_data2-script/rsync-rules.txt
 ```
+
+### Étape 4.3 : Sauvegarde des configurations de l'hôte (intégrée au script)
+
+En plus du contenu de `/docker_data2`, le script synchronise **deux fichiers de configuration de l'hôte lui-même** vers `host_config/` à la racine du dépôt tampon. Ces fonctions se pilotent par deux variables en tête du script :
+
+```bash
+BACKUP_DAEMON_JSON=true
+BACKUP_FSTAB=true
+```
+
+**1. `/etc/docker/daemon.json` → `host_config/daemon.json`**
+Copie pure via `rsync -a` (la date de modification fait foi pour détecter les changements). Si le fichier n'existe pas sur l'hôte ou si l'option est désactivée, la copie dans le dépôt est supprimée — le dépôt reflète toujours l'état réel de l'hôte.
+
+**2. `/etc/fstab` → `host_config/fstab` (filtré)**
+Le fstab est copié **après filtrage** : le script supprime tout de la ligne 1 jusqu'à la ligne `swap.img` et ne conserve que la suite — seuls les montages de disques de données (ce qui vient après le swap) sont sauvegardés. Deux précautions importantes :
+* **Comparaison par checksum (`rsync -c`) :** le fichier passe par un fichier temporaire créé à chaque exécution (date neuve) ; sans `-c`, rsync verrait une différence à chaque run et générerait un commit par heure. Le forçage par empreinte garantit qu'un commit fstab n'arrive que si le *contenu* a réellement changé.
+* **Garde-fou anti-fstab-vide :** si aucune ligne `swap.img` n'existe dans le fstab (autre nom de swap, swap supprimé…), le filtre sed produirait un fichier vide sauvegardé sans erreur. Dans ce cas le script sauvegarde désormais le fstab **complet**.
+
+⚠️ Si votre swap ne s'appelle pas `/swap.img`, adaptez le filtre dans le script (`grep -q 'swap\.img'` et `sed '1,/swap\.img/d'`) — sinon le fstab complet sera sauvegardé, ce qui est plus sûr qu'un fichier vide mais peut inclure des lignes superflues.
+
+**Restauration :** ces fichiers ne sont pas réinjectés automatiquement — en cas de sinistre, récupérer `host_config/daemon.json` et `host_config/fstab` depuis le dépôt (ou via `restic restore` pour le reste) et les replacer manuellement dans `/etc/` après vérification du contenu.
 
 ---
 
@@ -425,14 +541,14 @@ source /root/.bashrc
 ### Règle n°1 : La synchronisation est strictement unidirectionnelle
 Le serveur `/docker_data2` est le **maître absolu**.
 * Si un dossier/fichier surveillé est ajouté manuellement depuis l'interface web de GitHub dans `docker_data2/`, `rsync --delete` constatera qu'il n'existe pas sur le serveur et proposera une PR pour **le supprimer**.
-* **Exception pour les brouillons (`0_template/`) :** Comme `rsync` cible uniquement `/docker_data2-git-sync/docker_data2/`, tout ce qui se trouve à la racine du dépôt Git (comme le dossier `0_template/`) est totalement ignoré par `rsync --delete` et ne sera jamais écrasé.
+* **Exception pour les brouillons (`0_template/`) :** Comme `rsync` cible uniquement `/docker_data2-git-sync/docker_data2/`, tout ce qui se trouve à la racine du dépôt Git (comme le dossier `0_template/`) est totalement ignoré par `rsync --delete` et ne sera jamais écrasé. **Depuis la version corrigée du script, `0_template/` est également préservé par le nettoyage `git clean` (`-e 0_template`) — ses brouillons non commités ne sont plus jamais effacés.**
 
 ### Règle n°2 : Comment sauvegarder les fichiers de configuration d'un nouveau conteneur ?
 
 Toutes les inclusions et exclusions se gèrent dans `/docker_data2-script/rsync-rules.txt` (sans toucher au script `sync-compose.sh`) :
 
 1. **Cas automatique (Pattern standard) :**
-   Grâce à la section 3 de `rsync-rules.txt` (`+ /*/config/`), si un conteneur stocke sa configuration sous le nom `config.yml`, `config.yaml`, `config.json`, `config.toml`, `config.ini` ou `configuration.yaml` directement dans son sous-dossier `config/`, **il est sauvegardé automatiquement** sans rien modifier.
+   Grâce à la section 3 de `rsync-rules.txt` (`+ /*/config/`), si un conteneur stocke sa configuration sous le nom `config.yml`, `config.yaml`, `config.json`, `config.toml`, `config.ini`, `config.cfg` ou `configuration.yaml` directement dans son sous-dossier `config/`, **il est sauvegardé automatiquement** sans rien modifier.
 2. **Cas spécifique (Inclusion chirurgicale) :**
    Si le fichier porte un nom particulier ou se trouve dans un sous-dossier différent, l'ajouter dans la **Section 4** de `rsync-rules.txt` (toujours **avant** le `- *` final).
    * *Exemple pour inclure un fichier précis :*
@@ -479,7 +595,7 @@ $CHANGED_FILES
 Pense à la valider sur GitHub !"
     curl -s -G -d chat_id="$TG_CHAT_ID" --data-urlencode text="$TG_MSG" "https://api.telegram.org/bot$TG_TOKEN/sendMessage" >/dev/null
 ```
-*(Note : `>/dev/null` masque la réponse JSON de l'API pour garder des logs `journalctl` propres).*
+*(Note : `>/dev/null` masque la réponse JSON de l'API pour garder des logs `journalctl` propres.)*
 
 #### Comment obtenir les identifiants Discord ou Telegram :
 * **Discord :** Paramètres du serveur $\rightarrow$ *Intégrations* $\rightarrow$ *Webhooks* $\rightarrow$ *Nouveau Webhook* $\rightarrow$ Choisir le salon $\rightarrow$ *Copier l'URL du Webhook*.
@@ -488,7 +604,7 @@ Pense à la valider sur GitHub !"
   2. Envoyer un premier message au bot, puis contacter **@userinfobot** (ou visiter `https://api.telegram.org/bot<TON_TOKEN>/getUpdates`) pour récupérer son `TG_CHAT_ID`.
 
 ### Module B : Mode Simulation (`--dry-run` / `-ni`) — Déjà intégré au script
-Le script `sync-compose.sh` détecte automatiquement tout argument de simulation (`--dry-run`, `-n`, `-ni`) passé en ligne de commande et transmet tous les paramètres supplémentaires à `rsync` via `"$@"`. En mode simulation, il bloque automatiquement les opérations Git (`checkout`, `commit`, `push`) et les modifications `sed`.
+Le script `sync-compose.sh` détecte automatiquement tout argument de simulation (`--dry-run`, `-n`, `-ni`) passé en ligne de commande et transmet tous les paramètres supplémentaires à `rsync` via `"$@"`. En mode simulation, il bloque automatiquement les opérations Git (`checkout`, `commit`, `push`) et les modifications `sed`. *(NB : le nettoyage préalable du dépôt tampon — `git reset --hard`, `git clean -fd -e 0_template`, `git fetch` — s'exécute aussi en simulation, mais il ne touche jamais `/docker_data2` ni le dépôt distant.)*
 
 1. **Tester une synchronisation à blanc (affiche les fichiers qui seraient copiés/modifiés) :**
    ```bash
@@ -529,5 +645,7 @@ fi
 * ✅ Intégration native du mode simulation (`-n`, `-ni`, `--dry-run`) et du passage d'arguments (`"$@"`).
 * ✅ Mise en place et validation du service et du timer `systemd` (exécution horaire).
 * ✅ Création de l'alias manuel `dcsync` et purge des journaux de test.
+* ✅ Sauvegarde des configurations de l'hôte (`daemon.json`, `fstab` filtré par checksum) — documentée en Étape 4.3.
+* ✅ Corrections de robustesse : préservation de `0_template/` face à `git clean`, garde-fou fstab sans ligne swap.img, fichier temporaire via `mktemp`, élimination des morts silencieuses de `set -e` en dry-run (section host_config).
 * ⏳ Activation effective du webhook de notification (Discord / Telegram) dans le script.
 * ⏳ Chiffrement à la volée des fichiers `.env` (via `sops` ou `age`) avant l'envoi sur GitHub.
