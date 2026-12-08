@@ -235,23 +235,6 @@ Contenu de `/docker_data2-script/sync-compose.sh` :
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- VERSION CORRIGÉE ---
-# Changements par rapport à la version précédente :
-#   - FIX : `git clean -fd` effaçait silencieusement les brouillons non commités
-#     de 0_template/ (le dossier n'était protégé que contre rsync --delete,
-#     pas contre git clean). Il est désormais exclu du nettoyage via -e.
-#   - FIX : filtre fstab — si aucune ligne swap.img n'existe, la plage
-#     sed '1,/swap\.img/d' s'étend jusqu'à la fin de fichier et produisait un
-#     fstab VIDE sauvegardé sans erreur. Garde-fou ajouté : sans swap.img, on
-#     sauvegarde le fstab complet.
-#   - FIX : /tmp/sync_fstab_temp (chemin fixe, monde-écrivable, symlink attack)
-#     remplacé par mktemp.
-#   - FIX : branches `else` de la section host_config — en dry-run avec fichier
-#     absent, `[ $DRY -eq 0 ] && rm -f ...` retournait 1 et set -e tuait le
-#     script silencieusement avant le message de fin de simulation. Les rm sont
-#     désormais conditionnés par un if explicite.
-# (Les commentaires d'origine sont intégralement conservés.)
-
 # --- CONFIGURATION ---
 SRC="/docker_data2"
 REPO="/docker_data2-git-sync"
