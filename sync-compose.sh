@@ -46,8 +46,11 @@ done
 cd "$REPO"
 
 # Nettoyage d'éventuels fichiers non suivis laissés par un crash précédent
+# NB : -e 0_template préserve les brouillons non commités du dossier template
+# (git clean -fd seul les supprimerait, contrairement à rsync --delete qui
+# ne cible que docker_data2/ et ne touche jamais la racine du dépôt).
 git reset --hard -q
-git clean -fd -q
+git clean -fd -q -e 0_template
 git fetch origin --prune
 
 # --- GESTION INTELLIGENTE DE LA BRANCHE DE PR ---
@@ -103,24 +106,36 @@ RSYNC_DAEMON_OPTS="-a"
 if [ "$BACKUP_DAEMON_JSON" = true ] && [ -f "/etc/docker/daemon.json" ]; then
   rsync $RSYNC_DAEMON_OPTS "/etc/docker/daemon.json" "$HOST_CONFIG_DIR/daemon.json"
 else
-  [ $DRY -eq 0 ] && rm -f "$HOST_CONFIG_DIR/daemon.json"
+  # if explicite : `cond && cmd` en fin de branche retournerait 1 quand la
+  # condition est fausse et ferait échouer le script via set -e
+  if [ $DRY -eq 0 ]; then rm -f "$HOST_CONFIG_DIR/daemon.json"; fi
 fi
 
 # 2. Gestion de fstab (filtrage temporaire + comparaison par empreinte)
 if [ "$BACKUP_FSTAB" = true ] && [ -f "/etc/fstab" ]; then
-  TMP_FSTAB="/tmp/sync_fstab_temp"
-  
-  # On coupe tout de la ligne 1 jusqu'au swap, on ne garde que la suite
-  sed '1,/swap\.img/d' /etc/fstab > "$TMP_FSTAB"
-  
+  # mktemp : chemin unique et imprévisible (un chemin fixe dans /tmp permet
+  # une attaque par symlink pré-créé par un utilisateur local)
+  TMP_FSTAB=$(mktemp)
+
+  # Garde-fou : en GNU sed, si la 2e adresse de la plage ne matche JAMAIS,
+  # la plage '1,/swap\.img/d' s'étend jusqu'à la fin de fichier → fstab vide
+  # sauvegardé sans erreur. Sans swap.img, on sauvegarde le fstab complet.
+  if grep -q 'swap\.img' /etc/fstab; then
+    # On coupe tout de la ligne 1 jusqu'au swap, on ne garde que la suite
+    sed '1,/swap\.img/d' /etc/fstab > "$TMP_FSTAB"
+  else
+    cp /etc/fstab "$TMP_FSTAB"
+  fi
+
   # On FORCE la vérification par Checksum (-c) pour ignorer la date du fichier temp
   RSYNC_FSTAB_OPTS="-a -c"
   [ $DRY -eq 1 ] && RSYNC_FSTAB_OPTS="-a -c -ni"
-  
+
   rsync $RSYNC_FSTAB_OPTS "$TMP_FSTAB" "$HOST_CONFIG_DIR/fstab"
   rm -f "$TMP_FSTAB"
 else
-  [ $DRY -eq 0 ] && rm -f "$HOST_CONFIG_DIR/fstab"
+  # if explicite : même raison que pour daemon.json (set -e en dry-run)
+  if [ $DRY -eq 0 ]; then rm -f "$HOST_CONFIG_DIR/fstab"; fi
 fi
 
 # Nettoyage si le dossier host_config devient vide
@@ -150,14 +165,14 @@ if [ -n "$(git status --porcelain)" ]; then
       --base "$BASE_BRANCH" \
       --head "$SYNC_BRANCH" \
       --title "Sync /docker_data2 du $TIMESTAMP" \
-      --body "$(printf "Modifications détectées dans \`/docker_data2\` et l'hôte :\n\n\`\`\`text\n%s\n\`\`\`" "$CHANGED_FILES")"
+      --body "$(printf "Modifications détectées dans \`/docker_data2\` :\n\n\`\`\`text\n%s\n\`\`\`" "$CHANGED_FILES")"
     echo "Nouvelle Pull Request créée avec succès."
   fi
 
   # ==========================================
   # NOTIFICATION DISCORD OU TELEGRAM (Optionnel)
   # ==========================================
-  
+
   # --- OPTION 1 : DISCORD ---
   # DISCORD_WEBHOOK="https://discord.com/api/webhooks/XXX/YYY"
   # DISCORD_MSG=$(printf '{"content": "🐳 **Nouvelle PR de sauvegarde** (%s)\\nFichiers modifiés :\\n```text\\n%s\\n```\\nPense à la valider sur GitHub !"}' "$TIMESTAMP" "${CHANGED_FILES//$'\n'/\\n}")
@@ -167,10 +182,10 @@ if [ -n "$(git status --porcelain)" ]; then
   # TG_TOKEN="TON_TOKEN_BOT"
   # TG_CHAT_ID="TON_ID"
   # TG_MSG="🐳 Nouvelle PR de sauvegarde ($TIMESTAMP)
-  # 
+  #
   # Fichiers modifiés :
   # $CHANGED_FILES
-  # 
+  #
   # Pense à la valider sur GitHub !"
   # curl -s -G -d chat_id="$TG_CHAT_ID" --data-urlencode text="$TG_MSG" "https://api.telegram.org/bot$TG_TOKEN/sendMessage" >/dev/null
 
