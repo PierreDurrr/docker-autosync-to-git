@@ -160,6 +160,7 @@ P /.git/***
 + /*/config/config.toml
 + /*/config/config.ini
 + /*/config/config.cfg
++ /*/config/config.xml
 + /*/config/configuration.y*ml
 
 # ==========================================
