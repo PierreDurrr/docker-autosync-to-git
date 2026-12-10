@@ -60,6 +60,7 @@ P /.git/***
 - /homeassistant/config/*.db*
 - /homeassistant/config/*.log*
 - /homeassistant/config/.HA_VERSION
+- /homeassistant/config/.ha_run.lock
 + /homeassistant/config/***
 
 + /mqtt/config/mosquitto.conf
