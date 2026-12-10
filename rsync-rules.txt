@@ -54,6 +54,7 @@ P /.git/***
 + /bazarr/config/config/config.yaml
 + /checkrr/config/checkrr.yaml
 + /diyhue/config/*.y*ml
+- /diyhue/config/lights.yaml
 + /flixpatrol/config/default.json
 + /gaps/config/gaps.properties
 
