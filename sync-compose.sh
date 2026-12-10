@@ -1,27 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- VERSION CORRIGÉE (RÉVISION 5) ---
-# Historique des changements :
-#   - FIX : `git clean -fd` effaçait silencieusement les brouillons non commités
-#     de 0_template/ (désormais exclu via -e).
-#   - FIX : filtre fstab — garde-fou si swap.img absent ou en dernière ligne.
-#   - FIX : /tmp/sync_fstab_temp → mktemp.
-#   - NEW : chiffrement OPTIONNEL des secrets (sops + age) via SOPS_ENCRYPT,
-#     avec anti-bruit (empreinte plaintext+clé + blob Git + type effectif dans
-#     SOPS_STATE) et repli binaire si sops ne sait pas parser le format.
-#   - NEW : scan de fuite par contenu optionnel (GITLEAKS=true) avant commit.
-#   - FIX (rev 5) :
-#     * Décalage de colonne corrigé à la lecture de SOPS_STATE (`read -r oldh
-#       oldblob oldkind` au lieu de `read -r _ ...`) — l'anti-bruit fonctionnait
-#       à vide et aurait rechiffré tous les secrets à chaque run.
-#     * Aide de restauration des replis binaires corrigée (`sops -d
-#       --input-type binary --output-type binary`).
-#     * `git hash-object --path="$rel" --stdin < "$TMP_ENC"` pour compatibilité
-#       toutes versions de Git.
-#     * Validation stricte des 5 booléens de conf + vérification de `curl` si
-#       ALERT_WEBHOOK ou HEALTHCHECKS_URL est défini.
-
 # --- CONFIGURATION ---
 SRC="/docker_data2"
 REPO="/docker_data2-git-sync"
