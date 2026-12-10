@@ -271,19 +271,25 @@ SOPS_AGE_PUBKEY="age1..."   # clé publique uniquement (une clé SECRÈTE AGE-SE
 
 **5. Restauration d'un secret** (avec la clé privée du coffre hors ligne) :
 ```bash
-cd /docker_data2-git-sync   # ou tout clone frais après sinistre
+export SOPS_AGE_KEY_FILE="/tmp/age-key.txt"   # clé privée récupérée du coffre (chmod 600)
+cd /docker_data2-git-sync                     # ou clone frais après sinistre
 
 # .env chiffré en dotenv (cas standard) :
-git show master:docker_data2/monapp/.env | sops -d > /docker_data2/monapp/.env
-
-# Fichier sans extension chiffré en binary (ex. secret_key, fstab) :
-git show master:docker_data2/ownfoil/config/secret_key \
-  | sops -d --input-type binary --output-type binary > /docker_data2/ownfoil/config/secret_key
-
-# ⚠️ Fichier REPLIÉ en binary (avertissement dans les logs, 4e colonne = binary dans .sops-hashdb) :
 git show master:docker_data2/monapp/.env \
-  | sops -d --input-type binary --output-type binary > /docker_data2/monapp/.env
-# Passer les DEUX flags (--input-type et --output-type) pour éviter que sops ne réinterprète l'extension.
+  | sops -d --input-type dotenv --output-type dotenv /dev/stdin > /docker_data2/monapp/.env
+chmod 600 /docker_data2/monapp/.env
+
+# JSON chiffré (ex. host_config/daemon.json, keys.json) :
+git show master:host_config/daemon.json \
+  | sops -d --input-type json --output-type json /dev/stdin > /etc/docker/daemon.json
+
+# Fichier binary (ex. secret_key, host_config/fstab, ou .env replié en binary dans .sops-hashdb) :
+git show master:docker_data2/ownfoil/config/secret_key \
+  | sops -d --input-type binary --output-type binary /dev/stdin > /docker_data2/ownfoil/config/secret_key
+chmod 600 /docker_data2/ownfoil/config/secret_key
+
+# Penser à effacer la clé privée temporaire après restauration :
+shred -u /tmp/age-key.txt
 ```
 ⚠️ **Faire un vrai test de restauration avec la clé hors ligne avant de compter dessus**, y compris pour un fichier replié en `binary`.
 
