@@ -1,18 +1,3 @@
-# =========================================================================
-# LEXIQUE RAPIDE DE SYNTAXE
-# =========================================================================
-# +  : INCLURE (attention à bien mettre un espace après le +)
-# -  : EXCLURE (attention à bien mettre un espace après le -)
-# P  : PROTÉGER sur la destination (empêche la suppression d'un élément)
-#
-# /*/  : N'explore QUE le premier niveau de sous-dossiers (bloque la profondeur).
-# /*** : Cible un dossier ET tout son contenu, de manière récursive.
-# *    : Remplace n'importe quel texte (sauf un slash /).
-#
-# ⚠️ RÈGLE D'OR : rsync lit de haut en bas. La 1ère règle qui correspond gagne.
-# On place toujours les exclusions fines AVANT les inclusions larges.
-# =========================================================================
-# =========================================================================
 # ==========================================
 # 1. PROTECTION & EXCLUSIONS GLOBALES
 # ==========================================
@@ -53,8 +38,8 @@ P /.git/***
 + /bazarr/config/config/
 + /bazarr/config/config/config.yaml
 + /checkrr/config/checkrr.yaml
-+ /diyhue/config/*.y*ml
 - /diyhue/config/lights.yaml
++ /diyhue/config/*.y*ml
 + /flixpatrol/config/default.json
 + /gaps/config/gaps.properties
 
